@@ -27,6 +27,7 @@ checks:
   - { name: login-page, url: http://umami:3000/login, expect_status: 200 }
   # The heartbeat stays "ok" when the database is down. Looking up a share link that does not exist
   # needs the database: 404 means it answered, and 500 means it did not.
-  - { name: database, url: http://umami:3000/api/share/opsverity-check, expect_status: 404 }
+  # Umami can need 5 seconds to notice that the database is gone, so allow more than that.
+  - { name: database, url: http://umami:3000/api/share/opsverity-check, expect_status: 404, timeout_seconds: 10 }
 failures_to_open: 7            # Umami needs about 11 seconds to start; checks run every 3 seconds
 watch_seconds: 20
