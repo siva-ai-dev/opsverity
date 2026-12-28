@@ -1,0 +1,27 @@
+# Miniflux, an open-source feed reader. The passwords are for local demos only.
+name: ov-miniflux
+services:
+  miniflux:
+    image: ${MINIFLUX_IMAGE:-miniflux/miniflux@sha256:7dee4a95e5b8a954f95568d5ac9dac4571e7ff41a4432cbe9d59d5f8e4b0a58a}
+    env_file:
+      - settings.env
+      - path: local.env        # changes made on this machine; not in Git
+        required: false
+    ports: ["127.0.0.1:${MINIFLUX_PORT:-8081}:8080"]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: miniflux
+      POSTGRES_PASSWORD: demo-only
+      POSTGRES_DB: miniflux
+    volumes: [data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U miniflux]
+      interval: 2s
+      retries: 20
+    restart: unless-stopped
+volumes:
+  data:

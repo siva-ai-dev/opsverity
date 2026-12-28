@@ -1,0 +1,32 @@
+version: 1
+app: umami
+mode: approve                  # observe | approve | auto
+runtime:
+  file: ./docker-compose.yml
+  project: ov-umami
+replica:
+  boot_seconds: 45             # an empty database is set up first
+  allow_secrets: [DATABASE_URL, APP_SECRET, POSTGRES_PASSWORD]
+ai:
+  # Sends redacted logs and non-secret settings to the model provider. Set to false to use rules only.
+  enabled: true
+  runbooks: ./runbooks
+services:
+  umami:
+    actions:
+      rollback_image: { risk: medium }
+      set_config:
+        risk: low
+        keys:
+          PORT: { type: int, min: 1024, max: 65535 }
+  db:
+    actions:
+      start: { risk: low }
+checks:
+  - { name: heartbeat, url: http://umami:3000/api/heartbeat, expect_status: 200 }
+  - { name: login-page, url: http://umami:3000/login, expect_status: 200 }
+  # The heartbeat stays "ok" when the database is down. Looking up a share link that does not exist
+  # needs the database: 404 means it answered, and 500 means it did not.
+  - { name: database, url: http://umami:3000/api/share/opsverity-check, expect_status: 404 }
+failures_to_open: 7            # Umami needs about 11 seconds to start; checks run every 3 seconds
+watch_seconds: 20

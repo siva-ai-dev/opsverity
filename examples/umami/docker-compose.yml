@@ -1,0 +1,27 @@
+# Umami, open-source website analytics. The passwords are for local demos only.
+name: ov-umami
+services:
+  umami:
+    image: ${UMAMI_IMAGE:-ghcr.io/umami-software/umami@sha256:3a7d6bc4a873db874c0674fd38cddb2507d416dc7beccacd19e2d196d02222a0}
+    env_file:
+      - settings.env
+      - path: local.env        # changes made on this machine; not in Git
+        required: false
+    ports: ["127.0.0.1:${UMAMI_PORT:-8082}:3000"]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: umami
+      POSTGRES_PASSWORD: demo-only
+      POSTGRES_DB: umami
+    volumes: [data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U umami]
+      interval: 2s
+      retries: 20
+    restart: unless-stopped
+volumes:
+  data:

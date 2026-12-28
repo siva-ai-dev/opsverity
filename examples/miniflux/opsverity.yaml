@@ -1,0 +1,31 @@
+version: 1
+app: miniflux
+mode: approve                  # observe | approve | auto
+runtime:
+  file: ./docker-compose.yml
+  project: ov-miniflux
+replica:
+  boot_seconds: 25
+  # Secret-looking settings that may be copied into the Replica Sandbox.
+  # Any other secret-looking setting stops the replica from starting.
+  allow_secrets: [DATABASE_URL, ADMIN_PASSWORD, POSTGRES_PASSWORD]
+ai:
+  # Sends redacted logs and non-secret settings to the model provider. Set to false to use rules only.
+  enabled: true
+  runbooks: ./runbooks
+services:
+  miniflux:
+    actions:
+      rollback_image: { risk: medium }
+      set_config:
+        risk: low
+        keys:
+          LISTEN_ADDR: { type: str, pattern: '0\.0\.0\.0:\d{2,5}' }
+          DATABASE_MAX_CONNS: { type: int, min: 2, max: 50 }
+  db:
+    actions:
+      start: { risk: low }
+checks:
+  - { name: health, url: http://miniflux:8080/healthcheck, expect_status: 200 }
+  - { name: login-page, url: http://miniflux:8080/, expect_status: 200, contains: Miniflux }
+watch_seconds: 20

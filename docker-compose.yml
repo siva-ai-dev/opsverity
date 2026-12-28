@@ -1,0 +1,18 @@
+# OpsVerity's own database. The app it watches has its own Compose file.
+name: opsverity
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: opsverity
+      POSTGRES_PASSWORD: ${OPSVERITY_DB_PASSWORD:?run scripts/start.sh}
+      POSTGRES_DB: opsverity
+    ports: ["127.0.0.1:55432:5432"]
+    volumes: [data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U opsverity]
+      interval: 2s
+      retries: 20
+    restart: unless-stopped
+volumes:
+  data:
