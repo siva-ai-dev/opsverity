@@ -103,6 +103,22 @@ def make_replica(live: dict, config: AppConfig) -> dict:
     return replica
 
 
+def _plain(value) -> str:
+    """Compose writes a dollar sign as $$ in its output."""
+    return str(value).replace("$$", "$")
+
+
+def is_deployed(service: dict, container: dict | None) -> bool:
+    """Does the container run what the Compose file says? The file can change without a deployment.
+
+    Compose has its own hash for this, but in version 2 it is wrong for services with an env_file.
+    """
+    if not container or service.get("image", container["image"]) != container["image"]:
+        return False
+    wanted = {f"{k}={_plain(v)}" for k, v in (service.get("environment") or {}).items() if v is not None}
+    return wanted <= container["env"]
+
+
 class Runner:
     def __init__(self, config: AppConfig):
         self.config = config
@@ -118,40 +134,37 @@ class Runner:
     def compose_document(self) -> dict:
         return json.loads(self._live("config", "--format", "json"))
 
-    def _containers(self, project: str) -> dict[str, dict]:
-        out = docker(
-            "ps",
-            "-a",
-            "--no-trunc",
-            "--filter",
-            f"label=com.docker.compose.project={project}",
-            "--format",
-            '{{.Label "com.docker.compose.service"}}\t{{.State}}\t'
-            '{{.Label "com.docker.compose.config-hash"}}',
-        )
-        rows = [line.split("\t") for line in out.splitlines() if line.strip()]
-        return {r[0]: {"state": r[1], "hash": r[2]} for r in rows if r[0]}
+    def _containers(self) -> dict[str, dict]:
+        ids = docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={self.project}").split()
+        found = {}
+        for c in json.loads(docker("inspect", *ids)) if ids else []:
+            service = (c["Config"]["Labels"] or {}).get("com.docker.compose.service")
+            if service:
+                found[service] = {
+                    "state": c["State"]["Status"],
+                    "image": c["Config"]["Image"],
+                    "env": set(c["Config"]["Env"] or []),
+                }
+        return found
 
     def snapshot(self) -> dict:
         """What is running now: image, settings and state of each service. Secrets are hashed."""
-        document, containers = self.compose_document(), self._containers(self.project)
-        hashes = dict(line.split() for line in self._live("config", "--hash", "*").splitlines() if line)
+        document, containers = self.compose_document(), self._containers()
         services = {}
         for name, s in document["services"].items():
-            env = {k: "" if v is None else str(v) for k, v in (s.get("environment") or {}).items()}
-            c = containers.get(name, {"state": "missing", "hash": ""})
+            env = {k: "" if v is None else _plain(v) for k, v in (s.get("environment") or {}).items()}
             services[name] = {
                 "image": s.get("image", ""),
                 "env": {k: fingerprint(v) if is_secret(k, v) else v for k, v in sorted(env.items())},
-                "stopped": c["state"] in ("exited", "missing", "created", "dead"),
-                "deployed": c["hash"] == hashes.get(name),
+                "stopped": containers.get(name, {}).get("state") in (None, "exited", "created", "dead"),
+                "deployed": is_deployed(s, containers.get(name)),
             }
         return services
 
     def logs(self, service: str, lines: int = 40) -> str:
         known = set()
         for s in self.compose_document()["services"].values():
-            known |= secret_values({k: str(v or "") for k, v in (s.get("environment") or {}).items()})
+            known |= secret_values({k: _plain(v or "") for k, v in (s.get("environment") or {}).items()})
         text = self._live(
             "logs", "--no-color", "--no-log-prefix", "--tail", str(lines), service, ok_codes=None
         )

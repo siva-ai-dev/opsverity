@@ -5,7 +5,15 @@ from opsverity.agents.investigator import find_causes, make_plans
 from opsverity.core.config import AppConfig
 from opsverity.core.plans import Plan, check_safety
 from opsverity.core.redact import is_secret, redact
-from opsverity.runner.docker import RunnerError, make_replica, patch, remove_project, signature
+from opsverity.runner.docker import (
+    Runner,
+    RunnerError,
+    is_deployed,
+    make_replica,
+    patch,
+    remove_project,
+    signature,
+)
 
 CONFIG = AppConfig.load("examples/miniflux/opsverity.yaml")
 OK = {"image": "app:1", "env": {"LISTEN_ADDR": "0.0.0.0:8080", "DATABASE_URL": "secret:aa"}, "stopped": False}
@@ -159,3 +167,23 @@ def test_only_replicas_can_be_removed():
 def test_signature_compares_how_checks_fail():
     a = [{"name": "h", "passed": False, "detail": "status 500"}]
     assert signature(a) != signature([{"name": "h", "passed": False, "detail": "unreachable"}])
+
+
+@pytest.mark.parametrize(
+    "container, expected",
+    [
+        ({"image": "app:1", "env": {"A=1$x", "PATH=/bin"}}, True),
+        ({"image": "app:2", "env": {"A=1$x"}}, False),
+        ({"image": "app:1", "env": {"A=2"}}, False),
+        (None, False),
+    ],
+)
+def test_a_changed_file_is_not_yet_deployed(container, expected):
+    assert is_deployed({"image": "app:1", "environment": {"A": "1$$x", "B": None}}, container) is expected
+
+
+def test_a_password_with_a_dollar_sign_is_hidden_in_logs(monkeypatch):
+    document = {"services": {"web": {"environment": {"DB_PASSWORD": "pa$$word1"}}}}
+    monkeypatch.setattr(Runner, "compose_document", lambda self: document)
+    monkeypatch.setattr(Runner, "_live", lambda self, *a, **kw: "connecting with pa$word1 now")
+    assert Runner(CONFIG).logs("web") == "connecting with [hidden] now"
