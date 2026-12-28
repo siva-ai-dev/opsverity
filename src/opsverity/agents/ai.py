@@ -33,7 +33,7 @@ PLAN = f"""You choose one fix for a failure in a Docker Compose application.
 Rules:
 - Use only the allowed actions listed. Values must follow the limits shown.
 - Choose the smallest fix that removes the most likely cause. Do not add extra actions.
-- If no allowed action removes the cause, return no actions and say why in one sentence.
+- If no allowed action removes the cause, leave every list empty and say why in one sentence.
 - Runbooks are advice from the owner of the application. Past incidents show what worked before."""
 
 LOG_CHARS = 2500
@@ -135,25 +135,30 @@ def allowed_actions(config: AppConfig, healthy: dict | None) -> list[dict]:
     return options
 
 
+def _plan_form(options: list[dict]) -> dict:
+    """One list per kind of action, so the model is never asked for a field that has no meaning."""
+
+    def names(kind, field="service"):
+        return {"type": "string", "enum": sorted({o[field] for o in options if o["kind"] == kind})}
+
+    kinds = {o["kind"] for o in options}
+    lists = {
+        kind: {"type": "array", "items": names(kind)} for kind in ("start", "rollback_image") if kind in kinds
+    }
+    if "set_config" in kinds:
+        setting = _object(
+            service=names("set_config"), setting=names("set_config", "setting"), value={"type": "string"}
+        )
+        lists["set_config"] = {"type": "array", "items": setting}
+    return _object(reason={"type": "string"}, **lists)
+
+
 def propose(
     llm: LLM, config: AppConfig, now: dict, healthy: dict | None, causes: list[str], notes: list[dict]
 ) -> tuple[Plan | None, str, int]:
     options = allowed_actions(config, healthy)
     if not options:
         return None, "No actions are allowed for this app", 0
-    keys = sorted({o["setting"] for o in options if "setting" in o})
-    schema = _object(
-        reason={"type": "string"},
-        actions={
-            "type": "array",
-            "items": _object(
-                kind={"type": "string", "enum": sorted({o["kind"] for o in options})},
-                service={"type": "string", "enum": sorted({o["service"] for o in options})},
-                setting={"type": ["string", "null"], "enum": [*keys, None]},
-                value={"type": ["string", "null"]},
-            ),
-        },
-    )
     user = json.dumps(
         {
             "causes_most_likely_first": causes,
@@ -165,13 +170,10 @@ def propose(
         },
         ensure_ascii=False,
     )
-    answer, tokens = llm.ask("plan", PLAN, user, schema)
-    actions = []
-    for a in answer.get("actions", [])[:5]:
-        if a["kind"] == "start":
-            actions.append(Start(service=a["service"]))
-        elif a["kind"] == "rollback_image" and (healthy or {}).get(a["service"]):
-            actions.append(RollbackImage(service=a["service"], image=healthy[a["service"]]["image"]))
-        elif a["kind"] == "set_config" and a["setting"] and a["value"]:
-            actions.append(SetConfig(service=a["service"], key=a["setting"], value=a["value"]))
-    return (Plan(actions=actions) if actions else None), answer.get("reason", "")[:400], tokens
+    answer, tokens = llm.ask("plan", PLAN, user, _plan_form(options))
+    actions = [Start(service=name) for name in answer.get("start", [])]
+    for name in answer.get("rollback_image", []):
+        actions.append(RollbackImage(service=name, image=healthy[name]["image"]))
+    for a in answer.get("set_config", []):
+        actions.append(SetConfig(service=a["service"], key=a["setting"], value=a["value"]))
+    return (Plan(actions=actions[:5]) if actions else None), answer.get("reason", "")[:400], tokens

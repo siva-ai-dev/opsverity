@@ -172,6 +172,10 @@ class Runner:
         f.parent.mkdir(parents=True, exist_ok=True)
         tmp = f.with_suffix(".tmp")
         tmp.write_text(json.dumps(document, indent=2))
+        if os.getuid() == 0:  # in a container: leave the files to the owner of the app folder
+            owner = self.config.directory.stat()
+            for path in (f.parent, tmp):
+                os.chown(path, owner.st_uid, owner.st_gid)
         os.replace(tmp, f)
 
     def apply_live(self, plan: Plan, previous: dict | None) -> None:

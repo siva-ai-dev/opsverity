@@ -24,7 +24,7 @@ NOW = {
     "db": {"image": "pg", "env": {}, "stopped": False, "deployed": True},
 }
 FAILURE = [{"name": "health", "passed": False, "detail": "unreachable"}]
-FIX = {"kind": "set_config", "service": "miniflux", "setting": "LISTEN_ADDR", "value": "0.0.0.0:8080"}
+FIX = {"service": "miniflux", "setting": "LISTEN_ADDR", "value": "0.0.0.0:8080"}
 
 
 class FakeLLM:
@@ -117,21 +117,27 @@ def test_causes_without_real_evidence_are_dropped():
 
 
 def test_secret_settings_are_not_sent():
-    llm = FakeLLM({"causes": []}, {"reason": "", "actions": []})
+    llm = FakeLLM({"causes": []}, {"reason": ""})
     ai.find_causes(llm, CONFIG, FAILURE, NOW, [{"id": 1, "title": "t", "content": "c"}])
     ai.propose(llm, CONFIG, NOW, NOW, ["c"], [])
     assert len(llm.asked) == 2 and not any("secret:aa" in user for _, user, _ in llm.asked)
 
 
-def test_the_model_cannot_choose_an_image():
-    llm = FakeLLM(
-        plan={
-            "reason": "",
-            "actions": [
-                {"kind": "rollback_image", "service": "miniflux", "setting": None, "value": "evil:1"}
-            ],
-        }
-    )
+def test_the_form_only_offers_what_the_owner_allows():
+    llm = FakeLLM(plan={"reason": "", "start": ["db"]})
+    plan, _, _ = ai.propose(llm, CONFIG, NOW, NOW, ["c"], [])
+    assert plan.describe() == "Start the db service"
+    form = llm.asked[0][2]["properties"]
+    assert form["start"]["items"]["enum"] == ["db"]
+    assert form["rollback_image"]["items"]["enum"] == ["miniflux"]
+    assert form["set_config"]["items"]["properties"]["setting"]["enum"] == [
+        "DATABASE_MAX_CONNS",
+        "LISTEN_ADDR",
+    ]
+
+
+def test_a_rollback_always_uses_the_last_healthy_image():
+    llm = FakeLLM(plan={"reason": "", "rollback_image": ["miniflux"]})
     plan, _, _ = ai.propose(llm, CONFIG, NOW, NOW, ["c"], [])
     assert plan.actions[0].image == "app:1"
 
@@ -215,7 +221,7 @@ HEALTHY = NOW | {
 
 def test_ai_fixes_an_app_that_never_worked(run, db):
     """The rules cannot help here, because there is no healthy version to compare with."""
-    i = run(FakeLLM(cause_from_first_evidence, {"reason": "", "actions": [FIX]}))
+    i = run(FakeLLM(cause_from_first_evidence, {"reason": "", "set_config": [FIX]}))
     assert (i["state"], i["cause"]) == ("awaiting_approval", "It listens on localhost only")
     assert db.one("SELECT count(*) AS n FROM hypotheses")["n"] == 1
     assert [r["agent"] for r in db.all("SELECT * FROM agent_runs ORDER BY id")] == [
@@ -234,13 +240,13 @@ def test_rules_continue_when_the_model_fails(run, db):
 
 
 def test_a_malformed_answer_does_not_stop_the_workflow(run):
-    assert run(FakeLLM({"causes": [{}]}, {"actions": [{}]}), HEALTHY)["state"] == "awaiting_approval"
+    assert run(FakeLLM({"causes": [{}]}, {"set_config": [{}]}), HEALTHY)["state"] == "awaiting_approval"
 
 
 def test_a_plan_outside_the_limits_is_blocked_and_the_rules_plan_is_used(run, db):
     bad = FIX | {"setting": "DATABASE_MAX_CONNS", "value": "5000"}
     assert (
-        run(FakeLLM(cause_from_first_evidence, {"reason": "", "actions": [bad]}), HEALTHY)["state"]
+        run(FakeLLM(cause_from_first_evidence, {"reason": "", "set_config": [bad]}), HEALTHY)["state"]
         == "awaiting_approval"
     )
     assert [a["verdict"] for a in db.all("SELECT verdict FROM attempts ORDER BY number")] == [
@@ -250,7 +256,7 @@ def test_a_plan_outside_the_limits_is_blocked_and_the_rules_plan_is_used(run, db
 
 
 def test_no_cause_and_no_fix_ask_a_person(run):
-    i = run(FakeLLM({"causes": []}, {"reason": "", "actions": []}))
+    i = run(FakeLLM({"causes": []}, {"reason": ""}))
     assert i["state"] == "escalated"
 
 

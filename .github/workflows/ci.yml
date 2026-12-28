@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OPSVERITY_DB_PASSWORD: only-for-ci
+  OPSVERITY_DATABASE_URL: postgresql://opsverity:only-for-ci@127.0.0.1:55432/opsverity
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      - run: ruff check . && ruff format --check .
+      - run: docker compose up -d --wait
+      - run: pytest -n 4 tests/test_unit.py tests/test_api.py tests/test_ui.py tests/test_ai.py
+
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      - run: docker pull -q curlimages/curl:latest
+      - run: docker compose up -d --wait
+      # The tests that call the real model need a key, so they only run locally.
+      - run: pytest -n 3 -m "not llm" tests/test_e2e.py
+
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.13
+          tofu_wrapper: false
+      - run: tofu fmt -check
+        working-directory: infra
+      - run: docker compose -f examples/miniflux/docker-compose.yml up -d --wait
+      - name: Deploy
+        working-directory: infra
+        run: tofu init -input=false && tofu apply -auto-approve -input=false
+      - name: Scan the image
+        run: >
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock
+          aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          image --quiet --scanners vuln --ignore-unfixed --severity CRITICAL --exit-code 1 opsverity:local
+      - name: Break Miniflux and check that OpsVerity fixes it
+        run: |
+          pip install -q httpx
+          export OPSVERITY_PASSWORD="$(tofu -chdir=infra output -raw password)"
+          echo "::add-mask::$OPSVERITY_PASSWORD"
+          python3 scripts/smoke.py miniflux listen
+          python3 scripts/smoke.py miniflux database
+      - name: Show logs
+        if: failure()
+        run: docker logs --tail 100 opsverity-deploy-api
+      - run: tofu destroy -auto-approve -input=false
+        if: always()
+        working-directory: infra

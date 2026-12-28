@@ -1,5 +1,7 @@
 # OpsVerity
 
+[![CI](https://github.com/siva-ai-dev/opsverity/actions/workflows/ci.yml/badge.svg)](https://github.com/siva-ai-dev/opsverity/actions/workflows/ci.yml)
+
 OpsVerity watches applications that run in Docker Compose. When one breaks, it finds what changed, tests a fix in a **Replica Sandbox** (a temporary, isolated copy with empty storage), and asks a person before changing the running application.
 
 **A fix is called "proven" only if the replica first fails in the same way as the live app, and then recovers when the fix is applied.**
@@ -65,6 +67,28 @@ Redacted logs and non-secret settings go to the model provider. Redaction can mi
 
 Write an `opsverity.yaml` like [the Miniflux one](examples/miniflux/opsverity.yaml). It lists the health checks and the only actions OpsVerity may take. Anything not listed is refused.
 
+## Deploy it
+
+[infra/](infra) deploys OpsVerity as containers with [OpenTofu](https://opentofu.org), an open-source version of Terraform. It needs only Docker, so it is free to run on a laptop or on any Linux server. Stop `start.sh` first, because both use the same ports.
+
+```bash
+docker compose -f examples/miniflux/docker-compose.yml up -d --wait
+cd infra
+tofu init
+tofu apply
+tofu output -raw password     # for http://127.0.0.1:8501
+```
+
+To check the deployment from start to finish, run this from the project folder. It breaks Miniflux, approves the fix and waits for the recovery:
+
+```bash
+OPSVERITY_PASSWORD="$(tofu -chdir=infra output -raw password)" .venv/bin/python scripts/smoke.py miniflux listen
+```
+
+To turn on the AI steps, set `TF_VAR_groq_api_key` before `tofu apply`. `tofu destroy` removes OpsVerity and its database, and leaves the applications running.
+
+GitHub Actions does the same on a new Linux machine for every push.
+
 ## Tests
 
 ```bash
@@ -81,4 +105,4 @@ export OPSVERITY_DATABASE_URL="postgresql://opsverity:$OPSVERITY_DB_PASSWORD@127
 - There is one user, and OpsVerity runs on the same machine as the application.
 - Docker access is kept in one module, but not yet in a separate process.
 
-See [the design](docs/DESIGN.md).
+See [the design](docs/DESIGN.md) for how it works and what is planned.

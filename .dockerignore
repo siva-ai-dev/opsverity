@@ -1,0 +1,6 @@
+*
+!pyproject.toml
+!src
+!.streamlit
+**/__pycache__
+**/*.egg-info
